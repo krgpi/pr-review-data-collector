@@ -2,6 +2,20 @@
 
 # 使い方を表示
 usage() {
+  echo "GitHub PR Review Comments Collector"
+  echo "===================================="
+  echo ""
+  echo "Purpose:"
+  echo "  This script collects code review comments from GitHub Pull Requests to create"
+  echo "  training datasets for AI models learning code review patterns and best practices."
+  echo "  It extracts review comments with their surrounding code context (diff_hunk),"
+  echo "  file paths, line numbers, and commit information."
+  echo ""
+  echo "  Use cases:"
+  echo "  - Analyzing code review patterns of specific reviewers"
+  echo "  - Building AI training data for code quality improvement suggestions"
+  echo "  - Understanding common code issues and review feedback patterns"
+  echo ""
   echo "Usage: $0 -o OWNER -r REPO [-u USERNAME]... [-s SINCE] [-l LIMIT] [-d DIST_DIR]"
   echo ""
   echo "Options:"
