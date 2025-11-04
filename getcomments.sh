@@ -59,10 +59,23 @@ if [ -n "$LIMIT" ]; then
   fi
 fi
 
-OUTPUT_FILE="$DIST_DIR/review_comments_with_context.json"
+OUTPUT_FILE="$DIST_DIR/result.json"
 
-# distディレクトリを作成
-mkdir -p "$DIST_DIR"
+# distディレクトリの存在確認と上書き確認
+if [ -d "$DIST_DIR" ]; then
+  echo "Directory '$DIST_DIR' already exists."
+  read -p "Do you want to delete it and continue? (y/n): " -n 1 -r
+  echo
+  if [[ $REPLY =~ ^[Yy]$ ]]; then
+    echo "Deleting '$DIST_DIR'..."
+    rm -rf "$DIST_DIR"
+  else
+    echo "Operation cancelled."
+    exit 0
+  fi
+fi
+
+mkdir -p "$DIST_DIR/tmp"
 
 # 出力ファイルを初期化
 echo "[]" > "$OUTPUT_FILE"
@@ -70,26 +83,26 @@ echo "[]" > "$OUTPUT_FILE"
 # プルリクエスト一覧を取得
 if [ -n "$LIMIT" ] && [ -n "$SINCE_DATE" ]; then
   echo "Fetching $LIMIT PRs since $SINCE_DATE..."
-  API_URL="/repos/$OWNER/$REPO/pulls?state=all&per_page=$LIMIT&sort=created&direction=desc"
+  API_URL="/repos/$OWNER/$REPO/pulls?state=all&per_page=$LIMIT&sort=created&direction=desc&since=$SINCE"
 elif [ -n "$LIMIT" ]; then
   echo "Fetching $LIMIT PRs..."
   API_URL="/repos/$OWNER/$REPO/pulls?state=all&per_page=$LIMIT&sort=created&direction=desc"
 elif [ -n "$SINCE_DATE" ]; then
   echo "Fetching PRs since $SINCE_DATE..."
-  API_URL="/repos/$OWNER/$REPO/pulls?state=all&sort=created&direction=desc"
+  API_URL="/repos/$OWNER/$REPO/pulls?state=all&sort=created&direction=desc&since=$SINCE"
 else
   echo "Fetching PRs..."
   API_URL="/repos/$OWNER/$REPO/pulls?state=all&sort=created&direction=desc"
 fi
 
-gh api "$API_URL" > "$DIST_DIR/prs.json"
+gh api "$API_URL" > "$DIST_DIR/tmp/prs.json"
 
 # 各PRのレビューコメントを取得
-jq -r '.[].number' "$DIST_DIR/prs.json" | while read pr_number; do
+jq -r '.[].number' "$DIST_DIR/tmp/prs.json" | while read pr_number; do
   echo "Processing PR #$pr_number"
 
   # レビューコメント取得
-  gh api "/repos/$OWNER/$REPO/pulls/$pr_number/comments" > "$DIST_DIR/comments_$pr_number.json"
+  gh api "/repos/$OWNER/$REPO/pulls/$pr_number/comments" > "$DIST_DIR/tmp/$pr_number.json"
 
   # 特定ユーザーのコメントをフィルタリングして必要なフィールドのみ抽出し、既存のJSONに追加
   if [ -n "$SINCE" ]; then
@@ -107,7 +120,7 @@ jq -r '.[].number' "$DIST_DIR/prs.json" | while read pr_number; do
           body: .body
         })
       )
-    ' "$DIST_DIR/comments_$pr_number.json" > "$OUTPUT_FILE.tmp" && mv "$OUTPUT_FILE.tmp" "$OUTPUT_FILE"
+    ' "$DIST_DIR/tmp/$pr_number.json" > "$OUTPUT_FILE.tmp" && mv "$OUTPUT_FILE.tmp" "$OUTPUT_FILE"
   else
     # SINCE指定なし：ユーザーでのみフィルタリング
     jq --arg user "$USERNAME" --arg pr "$pr_number" --slurpfile existing "$OUTPUT_FILE" '
@@ -123,6 +136,6 @@ jq -r '.[].number' "$DIST_DIR/prs.json" | while read pr_number; do
           body: .body
         })
       )
-    ' "$DIST_DIR/comments_$pr_number.json" > "$OUTPUT_FILE.tmp" && mv "$OUTPUT_FILE.tmp" "$OUTPUT_FILE"
+    ' "$DIST_DIR/tmp/$pr_number.json" > "$OUTPUT_FILE.tmp" && mv "$OUTPUT_FILE.tmp" "$OUTPUT_FILE"
   fi
 done
