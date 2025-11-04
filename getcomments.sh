@@ -10,7 +10,7 @@ usage() {
   echo "  -u USERNAME   GitHub username to filter comments (required, e.g., coolReviewer)"
   echo "  -s SINCE      Start date in YYYY-MM-DD format (optional, e.g., 2024-10-24)"
   echo "  -l LIMIT      Number of PRs to fetch (optional, e.g., 10)"
-  echo "  -d DIST_DIR   Output directory (optional, default: dist)"
+  echo "  -d DIST_DIR   Output directory (optional, default: {REPO}_{USERNAME})"
   echo ""
   echo "Example: $0 -o myOrg -r myRepo -u coolReviewer"
   echo "Example: $0 -o myOrg -r myRepo -u coolReviewer -s 2024-10-24 -l 10"
@@ -39,6 +39,11 @@ done
 if [ -z "$OWNER" ] || [ -z "$REPO" ] || [ -z "$USERNAME" ]; then
   echo "Error: Missing required parameters (OWNER, REPO, USERNAME)"
   usage
+fi
+
+# -d が指定されていない場合、REPOとUSERNAMEを組み合わせた名前を使用
+if [ "$DIST_DIR" = "dist" ]; then
+  DIST_DIR="${REPO}_${USERNAME}"
 fi
 
 # SINCE_DATEが指定されている場合、形式をチェック（YYYY-MM-DD）
