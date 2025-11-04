@@ -111,7 +111,8 @@ fi
 mkdir -p "$DIST_DIR/tmp"
 
 # 出力ファイルを初期化
-echo "[]" > "$OUTPUT_FILE"
+echo '{"pulls": []}' > "$OUTPUT_FILE"
+echo "[]" > "$DIST_DIR/tmp/pull.json"
 
 # プルリクエスト一覧を取得
 if [ -n "$LIMIT" ] && [ -n "$SINCE_DATE" ]; then
@@ -137,88 +138,126 @@ else
   USERS_JSON="[]"
 fi
 
-# 各PRのレビューコメントを取得
-jq -r '.[].number' "$DIST_DIR/tmp/prs.json" | while read pr_number; do
+# 各PRの情報を取得
+jq -c '.[]' "$DIST_DIR/tmp/prs.json" | while read pr_info; do
+  pr_number=$(echo "$pr_info" | jq -r '.number')
+  pr_author=$(echo "$pr_info" | jq -r '.user.login')
+  pr_state=$(echo "$pr_info" | jq -r '.state')
+  pr_merged=$(echo "$pr_info" | jq -r '.merged // false')
+
   echo "Processing PR #$pr_number"
 
-  # レビューコメント取得
-  gh api "/repos/$OWNER/$REPO/pulls/$pr_number/comments" > "$DIST_DIR/tmp/$pr_number.json"
+  # PRのレビュー情報を取得（レビュワーを特定）
+  gh api "/repos/$OWNER/$REPO/pulls/$pr_number/reviews" > "$DIST_DIR/tmp/${pr_number}_reviews.json"
 
-  # ユーザーと日付でフィルタリングして必要なフィールドのみ抽出し、既存のJSONに追加
+  # PRのファイル情報を取得
+  gh api "/repos/$OWNER/$REPO/pulls/$pr_number/files" > "$DIST_DIR/tmp/${pr_number}_files.json"
+
+  # レビューコメント取得
+  gh api "/repos/$OWNER/$REPO/pulls/$pr_number/comments" > "$DIST_DIR/tmp/${pr_number}_comments.json"
+
+  # PRのファイル情報をpull.jsonに追加
+  jq --arg pr "$pr_number" --slurpfile existing "$DIST_DIR/tmp/pull.json" --slurpfile files "$DIST_DIR/tmp/${pr_number}_files.json" '
+    $existing[0] + [{
+      pr_number: ($pr | tonumber),
+      files: $files[0]
+    }]
+  ' <<< '{}' > "$DIST_DIR/tmp/pull.json.tmp" && mv "$DIST_DIR/tmp/pull.json.tmp" "$DIST_DIR/tmp/pull.json"
+
+  # レビュワーのリストを作成（ユニークなユーザー名）
+  reviewers=$(jq -r '[.[].user.login] | unique | map(select(. != null))' "$DIST_DIR/tmp/${pr_number}_reviews.json")
+
+  # 最新のレビューステータスを取得（最後のレビューのstate）
+  latest_review_status=$(jq -r '[.[] | select(.state != null)] | if length > 0 then .[-1].state else "NO_REVIEW" end' "$DIST_DIR/tmp/${pr_number}_reviews.json")
+
+  # コメントをフィルタリング
   if [ ${#USERNAMES[@]} -eq 0 ]; then
     # ユーザー指定なし：全ユーザーのコメントを取得
     if [ -n "$SINCE" ]; then
       # 日付フィルタリングあり
-      jq --arg since "$SINCE" --arg pr "$pr_number" --slurpfile existing "$OUTPUT_FILE" '
-        $existing[0] + (
-          map(select(.created_at >= $since)) |
-          map({
-            pr_number: ($pr | tonumber),
-            user: .user.login,
-            path: .path,
-            commit_id: .commit_id,
-            diff_hunk: .diff_hunk,
-            original_start_line: .original_start_line,
-            original_line: .original_line,
-            body: .body
-          })
-        )
-      ' "$DIST_DIR/tmp/$pr_number.json" > "$OUTPUT_FILE.tmp" && mv "$OUTPUT_FILE.tmp" "$OUTPUT_FILE"
+      filtered_comments=$(jq --arg since "$SINCE" '
+        map(select(.created_at >= $since)) |
+        map({
+          user: .user.login,
+          path: .path,
+          commit_id: .commit_id,
+          diff_hunk: .diff_hunk,
+          original_start_line: .original_start_line,
+          original_line: .original_line,
+          body: .body
+        })
+      ' "$DIST_DIR/tmp/${pr_number}_comments.json")
     else
       # 日付フィルタリングなし
-      jq --arg pr "$pr_number" --slurpfile existing "$OUTPUT_FILE" '
-        $existing[0] + (
-          map({
-            pr_number: ($pr | tonumber),
-            user: .user.login,
-            path: .path,
-            commit_id: .commit_id,
-            diff_hunk: .diff_hunk,
-            original_start_line: .original_start_line,
-            original_line: .original_line,
-            body: .body
-          })
-        )
-      ' "$DIST_DIR/tmp/$pr_number.json" > "$OUTPUT_FILE.tmp" && mv "$OUTPUT_FILE.tmp" "$OUTPUT_FILE"
+      filtered_comments=$(jq '
+        map({
+          user: .user.login,
+          path: .path,
+          commit_id: .commit_id,
+          diff_hunk: .diff_hunk,
+          original_start_line: .original_start_line,
+          original_line: .original_line,
+          body: .body
+        })
+      ' "$DIST_DIR/tmp/${pr_number}_comments.json")
     fi
   else
     # ユーザー指定あり：指定されたユーザーでフィルタリング
     if [ -n "$SINCE" ]; then
       # 日付フィルタリングあり
-      jq --argjson users "$USERS_JSON" --arg since "$SINCE" --arg pr "$pr_number" --slurpfile existing "$OUTPUT_FILE" '
-        $existing[0] + (
-          map(select((.user.login as $login | $users | index($login)) and .created_at >= $since)) |
-          map({
-            pr_number: ($pr | tonumber),
-            user: .user.login,
-            path: .path,
-            commit_id: .commit_id,
-            diff_hunk: .diff_hunk,
-            original_start_line: .original_start_line,
-            original_line: .original_line,
-            body: .body
-          })
-        )
-      ' "$DIST_DIR/tmp/$pr_number.json" > "$OUTPUT_FILE.tmp" && mv "$OUTPUT_FILE.tmp" "$OUTPUT_FILE"
+      filtered_comments=$(jq --argjson users "$USERS_JSON" --arg since "$SINCE" '
+        map(select((.user.login as $login | $users | index($login)) and .created_at >= $since)) |
+        map({
+          user: .user.login,
+          path: .path,
+          commit_id: .commit_id,
+          diff_hunk: .diff_hunk,
+          original_start_line: .original_start_line,
+          original_line: .original_line,
+          body: .body
+        })
+      ' "$DIST_DIR/tmp/${pr_number}_comments.json")
     else
       # 日付フィルタリングなし
-      jq --argjson users "$USERS_JSON" --arg pr "$pr_number" --slurpfile existing "$OUTPUT_FILE" '
-        $existing[0] + (
-          map(select(.user.login as $login | $users | index($login))) |
-          map({
-            pr_number: ($pr | tonumber),
-            user: .user.login,
-            path: .path,
-            commit_id: .commit_id,
-            diff_hunk: .diff_hunk,
-            original_start_line: .original_start_line,
-            original_line: .original_line,
-            body: .body
-          })
-        )
-      ' "$DIST_DIR/tmp/$pr_number.json" > "$OUTPUT_FILE.tmp" && mv "$OUTPUT_FILE.tmp" "$OUTPUT_FILE"
+      filtered_comments=$(jq --argjson users "$USERS_JSON" '
+        map(select(.user.login as $login | $users | index($login))) |
+        map({
+          user: .user.login,
+          path: .path,
+          commit_id: .commit_id,
+          diff_hunk: .diff_hunk,
+          original_start_line: .original_start_line,
+          original_line: .original_line,
+          body: .body
+        })
+      ' "$DIST_DIR/tmp/${pr_number}_comments.json")
     fi
   fi
+
+  # ファイル情報を読み込み
+  files=$(cat "$DIST_DIR/tmp/${pr_number}_files.json")
+
+  # 1つのPRオブジェクトとして結合してresult.jsonに追加
+  jq --arg pr "$pr_number" \
+     --arg author "$pr_author" \
+     --arg state "$pr_state" \
+     --argjson merged "$pr_merged" \
+     --arg review_status "$latest_review_status" \
+     --argjson reviewers "$reviewers" \
+     --argjson files "$files" \
+     --argjson comments "$filtered_comments" \
+     --slurpfile existing "$OUTPUT_FILE" '
+    $existing[0] | .pulls += [{
+      number: ($pr | tonumber),
+      author: $author,
+      state: $state,
+      merged: $merged,
+      review_status: $review_status,
+      reviewers: $reviewers,
+      finalized_files: $files,
+      comments: $comments
+    }]
+  ' <<< '{}' > "$OUTPUT_FILE.tmp" && mv "$OUTPUT_FILE.tmp" "$OUTPUT_FILE"
 done
 
 echo "Completed."
